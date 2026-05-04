@@ -1,26 +1,29 @@
-// =====================================================
-//  Backend - Consulta de Pedidos via Notazz
-//  Instale: npm install express node-fetch dotenv cors
-//  Execute:  node server.js
-// =====================================================
-
-require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
+const https = require('https');
+
+require('dotenv').config();
 
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// -------------------------------------------------------
-// CORS: coloque aqui o domínio do seu site em produção
-// Ex: 'https://seusite.com.br'  ou '*' para qualquer origem
-// -------------------------------------------------------
 app.use(cors({ origin: process.env.FRONTEND_URL || '*' }));
 app.use(express.json());
 
-// -------------------------------------------------------
-//  GET /pedidos?cpf=12345678900
-// -------------------------------------------------------
+function httpsGet(url, headers) {
+  return new Promise((resolve, reject) => {
+    const req = https.request(url, { method: 'GET', headers }, (res) => {
+      let body = '';
+      res.on('data', chunk => body += chunk);
+      res.on('end', () => resolve({ status: res.statusCode, body }));
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
+
+app.get('/health', (_req, res) => res.json({ ok: true }));
+
 app.get('/pedidos', async (req, res) => {
   const { cpf } = req.query;
 
@@ -32,65 +35,51 @@ app.get('/pedidos', async (req, res) => {
   const API_KEY = process.env.NOTAZZ_API_KEY;
 
   if (!API_KEY) {
-    console.error('NOTAZZ_API_KEY não definida no .env');
-    return res.status(500).json({ mensagem: 'Configuração incompleta no servidor.' });
+    return res.status(500).json({ mensagem: 'NOTAZZ_API_KEY não configurada no servidor.' });
   }
 
   try {
-    // -------------------------------------------------------
-    //  Requisição à API do Notazz
-    //  Ajuste o endpoint e parâmetros conforme a documentação:
-    //  https://app.notazz.com/docs/api/
-    // -------------------------------------------------------
-    const url = `https://app.notazz.com/api/pedidos?cpf=${cpfLimpo}`;
+    const url = `https://app.notazz.com/api/notas?document=${cpfLimpo}`;
 
-    const { default: fetch } = await import('node-fetch');
-
-    const notazzResp = await fetch(url, {
-      method: 'GET',
-      headers: {
-        'Authorization': `Bearer ${API_KEY}`,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json',
-      },
+    const { status, body } = await httpsGet(url, {
+      'Authorization': `Bearer ${API_KEY}`,
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
     });
 
-    if (!notazzResp.ok) {
-      const errorBody = await notazzResp.text();
-      console.error('Erro Notazz:', notazzResp.status, errorBody);
-      return res.status(notazzResp.status).json({
-        mensagem: `Erro ao consultar Notazz: ${notazzResp.status}`,
-      });
+    console.log('Notazz status:', status);
+    console.log('Notazz body:', body);
+
+    if (status === 401 || status === 403) {
+      return res.status(401).json({ mensagem: 'Chave da API inválida ou sem permissão.' });
     }
 
-    const dados = await notazzResp.json();
+    let dados;
+    try {
+      dados = JSON.parse(body);
+    } catch {
+      return res.status(500).json({ mensagem: 'Resposta inesperada da API Notazz.', raw: body });
+    }
 
-    // -------------------------------------------------------
-    //  Normaliza os campos para o frontend.
-    //  Ajuste os nomes dos campos conforme o retorno real da
-    //  API do Notazz (consulte a documentação deles).
-    // -------------------------------------------------------
-    const pedidos = (dados.data || dados.pedidos || dados || []).map(p => ({
-      numero:         p.numero_nf     || p.numero     || p.id        || '—',
-      status:         p.status        || p.situacao   || 'Desconhecido',
-      produto:        p.produto       || p.descricao  || p.item      || '—',
-      valor:          p.valor_total   || p.valor      || p.total     || null,
-      data_emissao:   p.data_emissao  || p.created_at || p.data      || '',
-      link_pdf:       p.link_pdf      || p.url_pdf    || p.link_nf   || '',
-      link_rastreio:  p.link_rastreio || p.rastreio   || p.tracking  || '',
+    const lista = dados.data || dados.notas || dados.pedidos || dados || [];
+    const pedidos = (Array.isArray(lista) ? lista : [lista]).map(p => ({
+      numero:        p.numero_nf     || p.numero     || p.id        || '—',
+      status:        p.status        || p.situacao   || 'Desconhecido',
+      produto:       p.produto       || p.descricao  || p.item      || '—',
+      valor:         p.valor_total   || p.valor      || p.total     || null,
+      data_emissao:  p.data_emissao  || p.created_at || p.data      || '',
+      link_pdf:      p.link_pdf      || p.url_pdf    || p.link_nf   || '',
+      link_rastreio: p.link_rastreio || p.rastreio   || p.tracking  || '',
     }));
 
     return res.json({ pedidos });
 
   } catch (err) {
     console.error('Erro interno:', err);
-    return res.status(500).json({ mensagem: 'Erro interno ao processar a requisição.' });
+    return res.status(500).json({ mensagem: 'Erro interno: ' + err.message });
   }
 });
 
-// Rota de health check
-app.get('/health', (_req, res) => res.json({ ok: true }));
-
 app.listen(PORT, () => {
-  console.log(`✅ Servidor rodando em http://localhost:${PORT}`);
+  console.log(`Servidor rodando na porta ${PORT}`);
 });
